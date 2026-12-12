@@ -1,4 +1,4 @@
-﻿using MTM101BaldAPI.AssetTools;
+using MTM101BaldAPI.AssetTools;
 using MTM101BaldAPI.UI;
 using PlusLevelStudio;
 using PlusLevelStudio.Editor.Tools;
@@ -6,67 +6,57 @@ using PlusStudioLevelLoader;
 using TMPro;
 using UnityEngine;
 
-namespace PhontyPlus {
-    public static class LevelStudioSupport {
-        public static void Register() {
-            NPC phontyPrefab = Mod.assetManager.Get<NPC>("Phonty");
-            EditorInterface.AddNPCVisual("Phonty", phontyPrefab);
+namespace PhontyPlus;
 
-            if (LevelLoaderPlugin.Instance != null && !LevelLoaderPlugin.Instance.npcAliases.ContainsKey("Phonty")) {
-                LevelLoaderPlugin.Instance.npcAliases.Add("Phonty", phontyPrefab);
-            }
+internal static class LevelStudioSupport {
+    private const string PosterAlias = "phonty_rule";
 
-            PosterObject phontyPoster = ScriptableObject.CreateInstance<PosterObject>();
-            phontyPoster.name = "Pri_Phonty";
-            phontyPoster.baseTexture = AssetLoader.TextureFromMod(Mod.Instance, "Textures", "pri_phonty.png");
-
-            phontyPoster.textData = new PosterTextData[] {
-                new PosterTextData() {
-                    textKey = "Phonty_Pri_2",
-                    position = new IntVector2(144, 98),
-                    size = new IntVector2(96, 128),
-                    fontSize = 12,
-                    font = BaldiFonts.ComicSans12.FontAsset(),
-                    color = Color.black,
-                    alignment = TextAlignmentOptions.Center,
-                    style = FontStyles.Normal
-                },
-                new PosterTextData() {
-                    textKey = "Phonty_Pri_1",
-                    position = new IntVector2(48, 48),
-                    size = new IntVector2(160, 32),
-                    fontSize = 18,
-                    font = BaldiFonts.ComicSans18.FontAsset(),
-                    color = Color.black,
-                    alignment = TextAlignmentOptions.Center,
-                    style = FontStyles.Bold
-                }
+    internal static void Register(Mod mod, NPC phonty) {
+        EditorInterface.AddNPCVisual(Mod.NpcName, phonty);
+        var loader = LevelLoaderPlugin.Instance;
+        if (!loader.npcAliases.ContainsKey(Mod.NpcName))
+            loader.npcAliases.Add(Mod.NpcName, phonty);
+        if (!loader.posterAliases.ContainsKey(PosterAlias)) {
+            var poster = ScriptableObject.CreateInstance<PosterObject>();
+            poster.name = "Pri_Phonty";
+            poster.baseTexture = mod.Assets.Poster;
+            poster.textData = new[] {
+                PosterText("Phonty_Pri_2", new IntVector2(144, 98), new IntVector2(96, 128),
+                    BaldiFonts.ComicSans12, 12, FontStyles.Normal),
+                PosterText("Phonty_Pri_1", new IntVector2(48, 48), new IntVector2(160, 32),
+                    BaldiFonts.ComicSans18, 18, FontStyles.Bold)
             };
-
-            if (LevelLoaderPlugin.Instance != null && !LevelLoaderPlugin.Instance.posterAliases.ContainsKey("phonty_rule")) {
-                LevelLoaderPlugin.Instance.posterAliases.Add("phonty_rule", phontyPoster);
-            }
-
-            EditorInterfaceModes.AddModeCallback((mode, isVanilla) => {
-                Texture2D iconTex = AssetLoader.TextureFromMod(Mod.Instance, "Textures", "npc_phonty.png");
-                Sprite icon = AssetLoader.SpriteFromTexture2D(iconTex, 100f);
-                EditorInterfaceModes.AddToolToCategory(mode, "npcs", new PhontyTool(icon));
-
-                if (mode.availableTools.ContainsKey("posters")) {
-                    EditorInterfaceModes.AddToolToCategory(mode, "posters", new PhontyPosterTool());
-                }
-            });
+            loader.posterAliases.Add(PosterAlias, poster);
         }
+
+        var icon = AssetLoader.SpriteFromTexture2D(AssetLoader.TextureFromMod(mod, "Textures", "npc_phonty.png"), 100f);
+        EditorInterfaceModes.AddModeCallback((mode, _) => {
+            EditorInterfaceModes.AddToolToCategory(mode, "npcs", new PhontyTool(icon));
+            if (mode.availableTools.ContainsKey("posters"))
+                EditorInterfaceModes.AddToolToCategory(mode, "posters", new PhontyPosterTool());
+        });
     }
 
-    public class PhontyTool : NPCTool {
-        public PhontyTool(Sprite sprite) : base("Phonty", sprite) { }
+    private static PosterTextData PosterText(string key, IntVector2 position, IntVector2 size, BaldiFonts font,
+        int fontSize, FontStyles style) => new() {
+            textKey = key,
+            position = position,
+            size = size,
+            font = font.FontAsset(),
+            fontSize = fontSize,
+            style = style,
+            color = Color.black,
+            alignment = TextAlignmentOptions.Center
+        };
+
+    private sealed class PhontyTool : NPCTool {
+        internal PhontyTool(Sprite icon) : base(Mod.NpcName, icon) { }
         public override string titleKey => "Ed_Tool_Npc_Phonty";
         public override string descKey => "Ed_Tool_Npc_Phonty_Desc";
     }
 
-    public class PhontyPosterTool : PosterTool {
-        public PhontyPosterTool() : base("phonty_rule") { }
+    private sealed class PhontyPosterTool : PosterTool {
+        internal PhontyPosterTool() : base(PosterAlias) { }
         public override string titleKey => "Phonty's Office Poster";
         public override string descKey => titleKey;
     }

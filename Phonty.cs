@@ -1,289 +1,219 @@
-using MTM101BaldAPI;
-using MTM101BaldAPI.AssetTools;
-using MTM101BaldAPI.Components.Animation;
 using System.Collections;
-using System.Collections.Generic;
-using System.IO;
+using System.Globalization;
 using System.Linq;
+using HarmonyLib;
+using MTM101BaldAPI.Components.Animation;
 using TMPro;
 using UnityEngine;
-using UnityEngine.Audio;
-using HarmonyLib;
 
-namespace PhontyPlus {
-    public class Phonty : NPC, IClickable<int> {
-        public static Sprite idle;
-        public static Sprite deafIcon;
-        public static List<SoundObject> records = new List<SoundObject>();
-        public static AssetManager audios = new AssetManager();
-        public static List<Sprite> emergeFrames = new List<Sprite>();
-        public static List<Sprite> chaseFrames = new List<Sprite>();
-        public CustomSpriteRendererAnimator animator;
-        public AudioManager audMan;
-        public TextMeshPro counter;
-        public GameObject totalDisplay;
-        public MapIcon mapIconPre;
-        public NoLateIcon mapIcon;
-        public bool angry = false;
-        private bool deafPlayer = false;
-        private int currentDisplayTime = -1;
+namespace PhontyPlus;
 
-        public static void LoadAssets() {
-            var PIXELS_PER_UNIT = 26f;
-            idle = AssetLoader.SpriteFromTexture2D(AssetLoader.TextureFromMod(Mod.Instance, "Textures", "Phonty_Idle.png"), PIXELS_PER_UNIT);
-            try { deafIcon = AssetLoader.SpriteFromTexture2D(AssetLoader.TextureFromMod(Mod.Instance, "Textures", "Player_Deaf_Icon.png"), 50f); }
-            catch { deafIcon = idle; }
-            audios.Add("angryIntro", ObjectCreators.CreateSoundObject(AssetLoader.AudioClipFromMod(Mod.Instance, "Audio", "PhontyIntro.ogg"), "Phonty_Vfx_Intro", SoundType.Voice, Color.yellow));
-            audios.Add("angry", ObjectCreators.CreateSoundObject(AssetLoader.AudioClipFromMod(Mod.Instance, "Audio", "PhontyAngry.ogg"), "Phonty_Vfx_Angry", SoundType.Voice, Color.yellow));
-            audios.Add("shockwave", ObjectCreators.CreateSoundObject(AssetLoader.AudioClipFromMod(Mod.Instance, "Audio", "PhontyShot.ogg"), "Phonty_Sfx_Shot", SoundType.Effect, Color.yellow));
-            SoundObject windup = ObjectCreators.CreateSoundObject(AssetLoader.AudioClipFromMod(Mod.Instance, "Audio", "ClockWind.wav"), "Vfx_Phonty_Wind", SoundType.Effect, Color.white);
-            windup.subtitle = false;
-            audios.Add("windup", windup);
-            emergeFrames.AddRange(AssetLoader.SpritesFromSpritesheet(4, 4, PIXELS_PER_UNIT, Vector2.one / 2f, AssetLoader.TextureFromMod(Mod.Instance, "Textures", "Phonty_Emerge0.png")));
-            emergeFrames.AddRange(AssetLoader.SpritesFromSpritesheet(4, 4, PIXELS_PER_UNIT, Vector2.one / 2f, AssetLoader.TextureFromMod(Mod.Instance, "Textures", "Phonty_Emerge1.png")));
-            Sprite[] emergeSheet2 = AssetLoader.SpritesFromSpritesheet(4, 2, PIXELS_PER_UNIT, Vector2.one / 2f, AssetLoader.TextureFromMod(Mod.Instance, "Textures", "Phonty_Emerge2.png"));
-            for (int i = 0; i < 6; i++) emergeFrames.Add(emergeSheet2[i]);
-            chaseFrames.AddRange(AssetLoader.SpritesFromSpritesheet(4, 4, PIXELS_PER_UNIT, Vector2.one / 2f, AssetLoader.TextureFromMod(Mod.Instance, "Textures", "Phonty_Chase0.png")));
-            chaseFrames.AddRange(AssetLoader.SpritesFromSpritesheet(4, 1, PIXELS_PER_UNIT, Vector2.one / 2f, AssetLoader.TextureFromMod(Mod.Instance, "Textures", "Phonty_Chase1.png")));
-            var recordsFolder = Directory.GetFiles(Path.Combine(AssetLoader.GetModPath(Mod.Instance), "Audio", "Records"));
-            foreach (var path in recordsFolder) records.Add(ObjectCreators.CreateSoundObject(AssetLoader.AudioClipFromFile(path), "Phonty_Vfx_Record", SoundType.Voice, Color.yellow));
-        }
+public sealed class Phonty : NPC, IClickable<int> {
+    private static Mod Plugin => Mod.Instance;
+    private static PhontyAssets Assets => Plugin.Assets;
+    private static PhontySettings Settings => Plugin.Settings;
+    private const string IdleAnimation = "Idle";
+    private const string EmergeAnimation = "Emerge";
+    private const string ChaseAnimation = "Chase";
+    private const string ChasePose = "ChasePose";
 
-        public override void Initialize() {
-            base.Initialize();
-            animator.AddAnimation("Idle", new SpriteAnimation(new[] { idle }, 1f));
-            animator.AddAnimation("Chase", new SpriteAnimation(chaseFrames.ToArray(), 0.5f));
-            animator.AddAnimation("ChaseStatic", new SpriteAnimation(new[] { emergeFrames.Last() }, 1f));
-            animator.AddAnimation("Emerge", new SpriteAnimation(emergeFrames.ToArray(), 1f));
-            animator.SetDefaultAnimation("Idle", 1f);
-            behaviorStateMachine.ChangeState(new Phonty_PlayingMusic(this));
-            navigator.SetSpeed(0f);
-            navigator.maxSpeed = 0f;
-            navigator.Entity.SetHeight(7f);
-            gameObject.layer = LayerMask.NameToLayer("ClickableEntities");
-            StartCoroutine(DelayedInitialize());
-        }
+    private CustomSpriteRendererAnimator _animator;
+    private AudioManager _audio;
+    private TMP_Text _counter;
+    private NoLateIcon _mapIcon;
+    private int? _displayedSeconds;
 
-        private IEnumerator DelayedInitialize() {
-            yield return null;
-            if (!Mod.gameAssetsLoaded) {
-                try {
-                    var mathMachinePrefab = Resources.FindObjectsOfTypeAll<MathMachine>().FirstOrDefault(x => x.name == "MathMachine");
-                    if (mathMachinePrefab != null) {
-                        var totalTmpField = Traverse.Create(mathMachinePrefab).Field<TMP_Text>("totalTmp").Value;
-                        Mod.assetManager.Add("TotalBase", totalTmpField.transform.parent.gameObject);
-                    }
-                    Mod.assetManager.Add("MapIcon", Resources.FindObjectsOfTypeAll<NoLateIcon>().First(x => x.name == "MapIcon" && x.GetInstanceID() >= 0));
-                    var silenceRoom = Resources.FindObjectsOfTypeAll<SilenceRoomFunction>().First(x => x.name == "LibraryRoomFunction" && x.GetInstanceID() >= 0);
-                    var mixer = Traverse.Create(silenceRoom).Field<AudioMixer>("mixer").Value;
-                    Mod.assetManager.Add("Mixer", mixer);
-                    Mod.GlobalMixer = mixer;
-                    Mod.gameAssetsLoaded = true;
-                }
-                catch { }
-            }
-            var totalBasePrefab = Mod.assetManager.Get<GameObject>("TotalBase");
-            if (totalBasePrefab != null) {
-                GameObject instantiatedTotalBase = Object.Instantiate(totalBasePrefab, transform);
-                instantiatedTotalBase.transform.localPosition = new Vector3(0, 3, 0);
-                instantiatedTotalBase.transform.localScale = new Vector3(0.7f, 0.7f, 0.7f);
-                instantiatedTotalBase.SetActive(true);
-                totalDisplay = instantiatedTotalBase.transform.GetChild(0).gameObject;
-                totalDisplay.SetActive(true);
-                counter = totalDisplay.GetComponent<TextMeshPro>();
-            }
-            mapIconPre = Mod.assetManager.Get<NoLateIcon>("MapIcon");
-            if (mapIconPre != null) {
-                mapIcon = (NoLateIcon)ec.map.AddIcon(mapIconPre, gameObject.transform, Color.white);
-                mapIcon.spriteRenderer.sprite = idle;
-                Object.DestroyImmediate(mapIcon.GetComponent<Animator>());
-                mapIcon.gameObject.SetActive(true);
-            }
-        }
-
-        protected override void VirtualUpdate() {
-            if (deafPlayer && AudioListener.volume > 0.01f) AudioListener.volume = 0.01f;
-        }
-
-        private IEnumerator SubtitlesAlpha(float alphaValue, float duration) {
-            var SubMan = SubtitleManager.Instance.gameObject.GetComponent<CanvasGroup>();
-            float elapsedTime = 0f;
-            while (elapsedTime < duration) {
-                elapsedTime += Time.deltaTime;
-                SubMan.alpha = Mathf.Lerp(SubMan.alpha, alphaValue, elapsedTime / duration);
-                yield return null;
-            }
-            SubMan.alpha = alphaValue;
-        }
-
-        public void Clicked(int player) { if (!angry) ResetTimer(); }
-        public void ResetTimer() { behaviorStateMachine.ChangeState(new Phonty_PlayingMusic(this, true)); }
-        public void UpdateCounter(int count) {
-            if (counter != null && mapIcon != null && count != currentDisplayTime) {
-                currentDisplayTime = Mathf.Max(count, 0);
-                mapIcon.timeText.text = $"{Mathf.Floor(currentDisplayTime / 60):0}:{currentDisplayTime % 60:00}";
-                mapIcon.UpdatePosition(ec.map);
-                counter.SetText(string.Join("", count.ToString().Select(ch => "<sprite=" + ch + ">")));
-            }
-        }
-
-        public void EndGame(Transform player) {
-            var core = CoreGameManager.Instance;
-            if (PhontyMenu.nonLethalConfig.Value || CoreGameManager.Instance.currentMode == Mode.Free) {
-                core.audMan.PlaySingle(audios.Get<SoundObject>("shockwave"));
-                angry = false;
-                totalDisplay.SetActive(true);
-                mapIcon.gameObject.SetActive(true);
-                StartCoroutine(DeafenPlayer());
-                ResetTimer();
-                return;
-            }
-            Time.timeScale = 0f;
-            MusicManager.Instance.StopMidi();
-            core.disablePause = true;
-            core.GetCamera(0).UpdateTargets(transform, 0);
-            core.GetCamera(0).offestPos = (player.position - transform.position).normalized * 2f + Vector3.up;
-            core.GetCamera(0).SetControllable(false);
-            core.GetCamera(0).matchTargetRotation = false;
-            core.audMan.volumeModifier = 0.6f;
-            core.audMan.PlaySingle(audios.Get<SoundObject>("shockwave"));
-            var endSequenceEnumerator = (IEnumerator)Traverse.Create(core).Method("EndSequence").GetValue();
-            core.StartCoroutine(endSequenceEnumerator);
-            InputManager.Instance.Rumble(1f, 2f);
-        }
-
-        private IEnumerator DeafenPlayer() {
-            yield return new WaitForSeconds(0.5f);
-            float duration = PhontyMenu.deafTimeConfig.Value;
-            float timer = duration;
-            HudGauge gauge = null;
-            var hud = Singleton<CoreGameManager>.Instance.GetHud(0);
-            if (hud != null)
-            {
-                var gaugeManager = hud.GetComponentInChildren<HudGaugeManager>();
-                if (gaugeManager != null) gauge = gaugeManager.ActivateNewGauge(deafIcon, duration);
-            }
-            deafPlayer = true;
-            StartCoroutine(SubtitlesAlpha(0.01f, 2f));
-            AudioListener.volume = 0.01f;
-            if (Mod.GlobalMixer != null) Mod.GlobalMixer.SetFloat("EchoWetMix", 1f);
-            while (timer > 0f)
-            {
-                timer -= Time.deltaTime;
-                if (gauge != null) gauge.SetValue(duration, timer);
-                yield return null;
-            }
-            deafPlayer = false;
-            AudioListener.volume = 1f;
-            if (Mod.GlobalMixer != null) Mod.GlobalMixer.SetFloat("EchoWetMix", 0f);
-            StartCoroutine(SubtitlesAlpha(1f, 2f));
-            if (gauge != null) gauge.Deactivate();
-        }
-
-        public bool ClickableHidden() => angry;
-        public bool ClickableRequiresNormalHeight() => false;
-        public void ClickableSighted(int player) { }
-        public void ClickableUnsighted(int player) { }
+    internal void PreparePrefab(Sprite idle) {
+        gameObject.AddComponent<CustomSpriteRendererAnimator>().renderer = spriteRenderer[0];
+        spriteRenderer[0].sprite = idle;
     }
 
-    public class Phonty_StateBase : NpcState {
-        protected Phonty phonty;
-        public Phonty_StateBase(Phonty phonty) : base(phonty) { this.phonty = phonty; }
+    public override void Initialize() {
+        base.Initialize();
+        _audio = GetComponent<AudioManager>();
+        _animator = GetComponent<CustomSpriteRendererAnimator>();
+        _animator.AddAnimation(IdleAnimation, new SpriteAnimation(new[] { Assets.Idle }, 1f));
+        _animator.AddAnimation(EmergeAnimation, new SpriteAnimation(Assets.EmergeFrames, 1f));
+        _animator.AddAnimation(ChaseAnimation, new SpriteAnimation(Assets.ChaseFrames, 0.5f));
+        _animator.AddAnimation(ChasePose, new SpriteAnimation(new[] { Assets.EmergeFrames.Last() }, 1f));
+
+        Navigator.Entity.SetHeight(7f);
+        gameObject.layer = LayerMask.NameToLayer("ClickableEntities");
+        behaviorStateMachine.ChangeState(new PlayingMusic(this, false));
+        StartCoroutine(CreateDisplays());
     }
 
-    public class Phonty_PlayingMusic : Phonty_StateBase {
-        private bool interacted;
-        protected float timeLeft;
+    private IEnumerator CreateDisplays() {
+        yield return null;
+        Assets.LoadPresentation(Plugin);
+        var counter = Assets.CounterPrefab;
+        if (counter != null) {
+            var display = Instantiate(counter.transform.parent, transform);
+            display.localPosition = Vector3.up * 3f;
+            display.localScale = Vector3.one * 0.7f;
+            _counter = display.GetChild(counter.transform.GetSiblingIndex()).GetComponent<TMP_Text>();
+            display.gameObject.SetActive(true);
+        }
 
-        public Phonty_PlayingMusic(Phonty phonty, bool playerInteraction = false) : base(phonty) {
-            interacted = playerInteraction;
-            timeLeft = PhontyMenu.timeLeftUntilMad.Value;
+        if (Assets.MapIconPrefab != null && ec.map != null) {
+            _mapIcon = (NoLateIcon)ec.map.AddIcon(Assets.MapIconPrefab, transform, Color.white);
+            _mapIcon.spriteRenderer.sprite = Assets.Idle;
+            Destroy(_mapIcon.GetComponent<Animator>());
+        }
+
+        ShowCountdown(_displayedSeconds);
+    }
+
+    private void ShowCountdown(int? seconds) {
+        _displayedSeconds = seconds;
+        bool visible = seconds.HasValue;
+        int remaining = seconds.GetValueOrDefault();
+        if (_counter != null) {
+            _counter.gameObject.SetActive(visible);
+            if (visible)
+                _counter.SetText(string.Concat(remaining.ToString(CultureInfo.InvariantCulture).Select(digit => $"<sprite={digit}>")));
+        }
+
+        if (_mapIcon != null) {
+            _mapIcon.gameObject.SetActive(visible);
+            if (visible) {
+                _mapIcon.timeText.text = $"{remaining / 60}:{remaining % 60:00}";
+                _mapIcon.UpdatePosition(ec.map);
+            }
+        }
+    }
+
+    public void Clicked(int player) {
+        if (!ClickableHidden())
+            behaviorStateMachine.ChangeState(new PlayingMusic(this, true));
+    }
+
+    public bool ClickableHidden() => behaviorStateMachine.CurrentState is Chasing;
+    public bool ClickableRequiresNormalHeight() => false;
+    public void ClickableSighted(int player) { }
+    public void ClickableInSight(int player) { }
+    public void ClickableUnsighted(int player) { }
+
+    private void CatchPlayer(Transform player) {
+        var core = CoreGameManager.Instance;
+        if (Settings.NonLethal.Value || core.currentMode == Mode.Free) {
+            core.audMan.PlaySingle(Assets.Shockwave);
+            Plugin.Deafness.Apply(core.GetHud(0), Assets, Settings.DeafTime.Value);
+            behaviorStateMachine.ChangeState(new PlayingMusic(this, true));
+            return;
+        }
+
+        Time.timeScale = 0f;
+        MusicManager.Instance.StopMidi();
+        core.disablePause = true;
+
+        var camera = core.GetCamera(0);
+        camera.UpdateTargets(transform, 0);
+        camera.offestPos = (player.position - transform.position).normalized * 2f + Vector3.up;
+        camera.SetControllable(false);
+        camera.matchTargetRotation = false;
+
+        core.audMan.volumeModifier = 0.6f;
+        core.audMan.PlaySingle(Assets.Shockwave);
+        core.StartCoroutine(Traverse.Create(core).Method("EndSequence").GetValue<IEnumerator>());
+        InputManager.Instance.Rumble(1f, 2f);
+    }
+
+    private sealed class PlayingMusic : NpcState {
+        private readonly Phonty _owner;
+        private readonly bool _playWindUp;
+        private float _remaining = Settings.WindUpTime.Value;
+
+        internal PlayingMusic(Phonty owner, bool playWindUp) : base(owner) {
+            _owner = owner;
+            _playWindUp = playWindUp;
         }
 
         public override void Enter() {
             base.Enter();
-            base.ChangeNavigationState(new NavigationState_DoNothing(phonty, 63));
-            phonty.audMan.FlushQueue(true);
-            if (interacted) phonty.audMan.PlaySingle(Phonty.audios.Get<SoundObject>("windup"));
-            phonty.audMan.QueueRandomAudio(Phonty.records.ToArray());
-            phonty.audMan.SetLoop(true);
-            phonty.animator.SetDefaultAnimation("Idle", 1f);
-            phonty.animator.Play("Idle", 1f);
+            ChangeNavigationState(new NavigationState_DoNothing(_owner, 63));
+            _owner.Navigator.SetSpeed(0f);
+            _owner.Navigator.maxSpeed = 0f;
+            _owner.ShowCountdown(Mathf.Max(0, (int)_remaining));
+            _owner._animator.SetDefaultAnimation(IdleAnimation, 1f);
+            _owner._animator.Play(IdleAnimation, 1f);
+
+            var audio = _owner._audio;
+            audio.FlushQueue(true);
+            if (_playWindUp)
+                audio.PlaySingle(Assets.WindUp);
+            if (Assets.Records.Length > 0)
+                audio.QueueRandomAudio(Assets.Records);
+            audio.SetLoop(true);
         }
 
         public override void Update() {
-            base.Update();
-            if (timeLeft <= 0) phonty.behaviorStateMachine.ChangeState(new Phonty_Chase(phonty));
-            else timeLeft -= Time.deltaTime * phonty.ec.NpcTimeScale;
-            phonty.UpdateCounter((int)timeLeft);
+            _remaining -= Time.deltaTime * _owner.ec.NpcTimeScale;
+            int seconds = Mathf.Max(0, (int)_remaining);
+            if (seconds != _owner._displayedSeconds)
+                _owner.ShowCountdown(seconds);
+            if (_remaining <= 0f)
+                _owner.behaviorStateMachine.ChangeState(new Chasing(_owner));
         }
     }
 
-    public class Phonty_Chase : Phonty_StateBase {
-        protected NavigationState_TargetPlayer targetState;
-        protected PlayerManager player;
+    private sealed class Chasing : NpcState {
+        private readonly Phonty _owner;
+        private readonly PlayerManager _target;
+        private readonly NavigationState_TargetPlayer _navigation;
+        private bool _caughtPlayer;
 
-        public Phonty_Chase(Phonty phonty) : base(phonty) {
-            player = phonty.ec.Players[0];
-            targetState = new NavigationState_TargetPlayer(phonty, 64, player.transform.position);
+        internal Chasing(Phonty owner) : base(owner) {
+            _owner = owner;
+            _target = owner.ec.Players[0];
+            _navigation = new NavigationState_TargetPlayer(owner, 64, _target.transform.position);
         }
 
         public override void Enter() {
             base.Enter();
-            targetState = new NavigationState_TargetPlayer(phonty, 64, player.transform.position);
-            base.ChangeNavigationState(targetState);
-            phonty.angry = true;
-            if (phonty.totalDisplay != null) phonty.totalDisplay.SetActive(false);
-            if (phonty.mapIcon != null) phonty.mapIcon.gameObject.SetActive(false);
-            phonty.audMan.FlushQueue(true);
-            phonty.audMan.QueueAudio(Phonty.audios.Get<SoundObject>("angryIntro"), true);
-            phonty.animator.Play("Emerge", 1f);
-            phonty.animator.SetDefaultAnimation("ChaseStatic", 1f);
-            phonty.StartCoroutine(Emerge());
+            ChangeNavigationState(_navigation);
+            _owner.ShowCountdown(null);
+            _owner._audio.FlushQueue(true);
+            _owner._audio.QueueAudio(Assets.Intro, true);
+            _owner._animator.Play(EmergeAnimation, 1f);
+            _owner._animator.SetDefaultAnimation(ChasePose, 1f);
+            _owner.StartCoroutine(Emerge());
+        }
+
+        public override void DestinationEmpty() => ChangeNavigationState(new NavigationState_WanderRandom(_owner, 32));
+
+        public override void PlayerInSight(PlayerManager player) {
+            if (player != _target)
+                return;
+
+            ChangeNavigationState(_navigation);
+            _navigation.UpdatePosition(player.transform.position);
         }
 
         public override void OnStateTriggerEnter(Entity otherEntity, Collider other, bool validCollision) {
-            base.OnStateTriggerEnter(otherEntity, other, validCollision);
-            PlayerManager pm = other.GetComponent<PlayerManager>();
-            if (pm == null) pm = other.GetComponentInParent<PlayerManager>();
-            if (pm != null) phonty.EndGame(pm.transform);
-        }
+            if (!validCollision || _caughtPlayer)
+                return;
 
-        public override void DestinationEmpty() {
-            base.DestinationEmpty();
-            base.ChangeNavigationState(new NavigationState_WanderRandom(phonty, 32));
-        }
+            var player = other.GetComponentInParent<PlayerManager>();
+            if (player == null)
+                return;
 
-        public override void PlayerInSight(PlayerManager player) {
-            base.PlayerInSight(player);
-            if (this.player == player) {
-                base.ChangeNavigationState(targetState);
-                targetState.UpdatePosition(player.transform.position);
-            }
+            _caughtPlayer = true;
+            _owner.CatchPlayer(player.transform);
         }
 
         private IEnumerator Emerge() {
-            while (phonty.audMan.QueuedAudioIsPlaying) yield return null;
-            if (!(phonty.behaviorStateMachine.currentState is Phonty_Chase)) yield break;
-            phonty.audMan.QueueAudio(Phonty.audios.Get<SoundObject>("angry"), true);
-            phonty.audMan.SetLoop(true);
-            phonty.animator.SetDefaultAnimation("Chase", 1f);
-            phonty.animator.Play("Chase", 1f, true);
-            phonty.Navigator.SetSpeed(4f);
-            phonty.Navigator.maxSpeed = PhontyMenu.chaseSpeedConfig.Value;
-        }
-    }
+            while (_owner._audio.QueuedAudioIsPlaying)
+                yield return null;
+            if (_owner.behaviorStateMachine.CurrentState != this)
+                yield break;
 
-    public class Phonty_Dead : Phonty_StateBase {
-        public Phonty_Dead(Phonty phonty) : base(phonty) { }
-        public override void Enter() {
-            base.Enter();
-            base.ChangeNavigationState(new NavigationState_Disabled(phonty));
-            phonty.angry = true;
-            if (phonty.totalDisplay != null) phonty.totalDisplay.SetActive(false);
-            if (phonty.mapIcon != null) phonty.mapIcon.gameObject.SetActive(false);
-            phonty.animator.Play("Idle", 1f);
-            phonty.animator.SetDefaultAnimation("Idle", 1f);
+            _owner._audio.QueueAudio(Assets.ChaseLoop, true);
+            _owner._audio.SetLoop(true);
+            _owner._animator.SetDefaultAnimation(ChaseAnimation, 1f);
+            _owner._animator.Play(ChaseAnimation, 1f, true);
+            _owner.Navigator.SetSpeed(4f);
+            _owner.Navigator.maxSpeed = Settings.ChaseSpeed.Value;
         }
     }
 }
